@@ -116,6 +116,12 @@ jobs:
           cd openwrt && make defconfig
           [ -e .config ] && cp .config defconfig-final.config
 
+      - name: Fix rust ci-llvm
+        run: |
+          grep -n download-ci-llvm feeds/packages/lang/rust/Makefile
+          sed -i 's/llvm\.download-ci-llvm=true/llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
+          grep -n download-ci-llvm feeds/packages/lang/rust/Makefile
+
       - name: Upload build config files
         uses: actions/upload-artifact@v6
         with:
