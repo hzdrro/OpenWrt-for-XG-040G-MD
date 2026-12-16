@@ -42,16 +42,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          tool-cache: true
-          android: true
-          dotnet: true
-
-      - name: Space usage check
-        run: df -h
-
       - name: Setup environment dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -109,18 +99,20 @@ jobs:
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a -f
+
+      - name: Fix rust ci-llvm
+        working-directory: ./openwrt
+        run: |
+          grep -n download-ci-llvm feeds/packages/lang/rust/Makefile
+          sed -i 's/llvm\.download-ci-llvm=true/llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
+          grep -n download-ci-llvm feeds/packages/lang/rust/Makefile
+
           
       - name: Copy configuration and defconfig
         run: |
           cp -fv "${CONFIG_FILE}" openwrt/.config
           cd openwrt && make defconfig
           [ -e .config ] && cp .config defconfig-final.config
-
-      - name: Fix rust ci-llvm
-        run: |
-          grep -n download-ci-llvm feeds/packages/lang/rust/Makefile
-          sed -i 's/llvm\.download-ci-llvm=true/llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
-          grep -n download-ci-llvm feeds/packages/lang/rust/Makefile
 
       - name: Upload build config files
         uses: actions/upload-artifact@v6
