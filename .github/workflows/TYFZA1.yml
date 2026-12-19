@@ -40,7 +40,7 @@ env:
   OWRT_TARGET: rtl9617c
   OWRT_SUBTARGET: generic
 
-  USE_CUSTOM_FEEDS: "false"
+  USE_CUSTOM_FEEDS: "true"
   FEEDS_CONF: feeds.conf.default
 
   # 修改版本号使旧缓存失效
