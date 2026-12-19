@@ -8,13 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       log_switch:
-        description: "启用详细编译日志（单线程）"
+        description: "详细编译日志（单线程）"
         required: false
         default: false
         type: boolean
-
       clean_build:
-        description: "忽略已有编译缓存，执行全新编译"
+        description: "全新编译（保留下载缓存）"
         required: false
         default: false
         type: boolean
@@ -33,54 +32,31 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # ==================== 源码配置 ====================
   CONFIG_FILE: config/TYFZA1.config
-
   REPO_URL: https://github.com/crysister/rtl9617c-immortalwrt.git
   REPO_BRANCH: master
-
-  DEVICE: TYFZA1
-  TARGET: rtl9617c
-  SUBTARGET: generic
-
-  # 默认使用源码仓库自带 feeds
-  USE_CUSTOM_FEEDS: "true"
-  FEEDS_CONF: feeds.conf.default
-
-  # ==================== 编译目录 ====================
   OPENWRT_DIR: /mnt/openwrt
 
-  # ==================== 缓存配置 ====================
-  # 修改版本号可以使旧缓存失效
+  OWRT_TARGET: rtl9617c
+  OWRT_SUBTARGET: generic
+
+  USE_CUSTOM_FEEDS: "false"
+  FEEDS_CONF: feeds.conf.default
+
+  # 修改版本号使旧缓存失效
   CACHE_VERSION: v3
 
-  CACHE_DL: "true"
-  CACHE_TOOLS: "true"
-  CACHE_HOSTPKG: "true"
-
-  # Tools 和 Toolchain 使用同一份核心缓存
-  CORE_CACHE_PATHS: |
+  # Tools 和 Toolchain 合并缓存
+  TOOLCHAIN_PATHS: |
     /mnt/openwrt/build_dir/host
     /mnt/openwrt/build_dir/toolchain-*
     /mnt/openwrt/staging_dir/host
     /mnt/openwrt/staging_dir/toolchain-*
-    /mnt/openwrt/build_dir/target-*/stamp/.tools_*
-    /mnt/openwrt/build_dir/target-*/stamp/.toolchain_*
-    /mnt/openwrt/staging_dir/target-*/stamp/.tools_*
-    /mnt/openwrt/staging_dir/target-*/stamp/.toolchain_*
 
-  # Host 软件包单独缓存
-  HOSTPKG_CACHE_PATHS: |
-    /mnt/openwrt/build_dir/hostpkg
-    /mnt/openwrt/staging_dir/hostpkg
-
-  # ==================== 上传配置 ====================
   UPLOAD_FIRMWARE: "true"
   UPLOAD_RELEASE: "true"
-
   KEEP_RELEASES: 20
   KEEP_RELEASE_MARKER: "[keep-release]"
-
   TZ: Asia/Shanghai
 
 defaults:
@@ -89,49 +65,18 @@ defaults:
 
 jobs:
   build:
-    name: Build TYFZA1 Firmware
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
-      # ==================================================
-      # 01. 检出 Actions 仓库
-      # ==================================================
       - name: Checkout
         uses: actions/checkout@v6
         with:
           persist-credentials: false
 
-      # ==================================================
-      # 02. 查看 Runner 信息
-      # ==================================================
-      - name: Check runner information
-        run: |
-          echo "========== System =========="
-          cat /etc/os-release
-
-          echo "========== CPU =========="
-          lscpu
-
-          echo "CPU cores: $(nproc)"
-
-          echo "========== Memory =========="
-          free -h
-
-          echo "========== Disk =========="
-          df -hT
-
-          echo "========== Date =========="
-          date
-
-      # ==================================================
-      # 03. 清理磁盘空间
-      # ==================================================
+      # 清理空间及初始化编译目录
       - name: Free disk space
         run: |
-          echo "========== Before cleanup =========="
-          df -h
-
           sudo rm -rf \
             /usr/share/dotnet \
             /usr/local/lib/android \
@@ -140,964 +85,298 @@ jobs:
             /usr/local/share/boost \
             /usr/share/swift \
             /usr/local/.ghcup \
-            /usr/lib/jvm \
             /opt/google/chrome \
-            /opt/microsoft/msedge \
-            /opt/pipx || true
+            /opt/microsoft/msedge || true
 
-          sudo docker image prune --all --force \
-            >/dev/null 2>&1 || true
-
+          sudo docker image prune -af >/dev/null 2>&1 || true
           sudo apt-get clean
-
-          echo "========== After cleanup =========="
-          df -h
-
-      # ==================================================
-      # 04. 初始化编译目录
-      # ==================================================
-      - name: Initialize build directory
-        run: |
-          ROOT_FREE=$(df -PB1 / | awk 'NR==2 {print $4}')
-          MNT_FREE=$(df -PB1 /mnt | awk 'NR==2 {print $4}')
-
-          ROOT_DEV=$(df -P / | awk 'NR==2 {print $1}')
-          MNT_DEV=$(df -P /mnt | awk 'NR==2 {print $1}')
 
           sudo mkdir -p "$OPENWRT_DIR"
 
-          echo "Root device: $ROOT_DEV"
-          echo "Mnt device:  $MNT_DEV"
-
-          if [[ "$ROOT_DEV" != "$MNT_DEV" ]] && \
-             (( ROOT_FREE > MNT_FREE )); then
-
-            echo "Root filesystem has more free space."
-
+          # 优先使用剩余空间更大的分区
+          if (( $(df -PB1 / | awk 'NR==2 {print $4}') > \
+                $(df -PB1 /mnt | awk 'NR==2 {print $4}') )); then
             mkdir -p "$RUNNER_TEMP/openwrt-build"
-
-            sudo mount --bind \
-              "$RUNNER_TEMP/openwrt-build" \
-              "$OPENWRT_DIR"
-
-          else
-            echo "Using /mnt filesystem directly."
+            sudo mount --bind "$RUNNER_TEMP/openwrt-build" "$OPENWRT_DIR"
           fi
 
           sudo chown "$USER:$(id -gn)" "$OPENWRT_DIR"
+          df -h "$OPENWRT_DIR"
+          free -h
+          echo "CPU cores: $(nproc)"
 
-          echo "========== Build location =========="
-          df -hT "$OPENWRT_DIR"
-
-          echo "========== Build directory =========="
-          ls -lah "$OPENWRT_DIR"
-
-          mkdir -p "$GITHUB_WORKSPACE/build-config"
-          mkdir -p "$GITHUB_WORKSPACE/firmware"
-
-      # ==================================================
-      # 05. 安装编译依赖
-      # ==================================================
+      # 安装编译依赖
       - name: Setup environment dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get update -y
-
           sudo apt-get install -y \
             ack antlr3 asciidoc autoconf automake autopoint \
-            binutils bison build-essential bzip2 \
-            clang clang-18 cmake cpio curl \
-            device-tree-compiler ecj fastjar file flex gawk \
-            gettext gcc-multilib g++-multilib git \
-            haveged help2man intltool libc6-dev-i386 \
-            libelf-dev libfuse-dev libglib2.0-dev \
-            libgmp-dev libltdl-dev libmpfr-dev \
-            libncurses-dev libpython3-dev \
-            libreadline-dev libssl-dev libtool \
-            libyaml-dev lld lld-18 llvm llvm-18 \
-            lrzsz genisoimage msmtp nano ninja-build \
-            p7zip p7zip-full patch pkgconf \
-            python3 python3-pip python3-ply \
-            python3-docutils python3-pyelftools \
-            python3-setuptools python3-venv \
-            python3-wheel python3-unidecode \
-            qemu-utils re2c rsync scons \
-            squashfs-tools subversion swig \
-            texinfo uglifyjs upx-ucl unzip vim \
-            wget xmlto xxd zlib1g-dev zstd
+            binutils bison build-essential bzip2 clang clang-18 \
+            cmake cpio curl device-tree-compiler ecj fastjar \
+            file flex gawk gettext gcc-multilib g++-multilib \
+            git haveged help2man intltool libc6-dev-i386 \
+            libelf-dev libfuse-dev libglib2.0-dev libgmp-dev \
+            libltdl-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev \
+            lld lld-18 llvm llvm-18 lrzsz genisoimage msmtp \
+            nano ninja-build p7zip p7zip-full patch pkgconf \
+            python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools python3-setuptools python3-venv \
+            python3-wheel python3-unidecode qemu-utils re2c \
+            rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
 
           sudo apt-get clean
-
-          echo "========== Compiler versions =========="
-
-          gcc --version
-          g++ --version
-          clang --version
           clang-18 --version
-
-          ld.lld --version
           ld.lld-18 --version
-
-          llvm-objcopy --version
           llvm-objcopy-18 --version
 
-          python3 --version
-
-          echo "========== LLVM targets =========="
-
-          clang-18 --print-targets | grep -Ei 'mips|aarch64'
-
-          df -h "$OPENWRT_DIR"
-
-      # ==================================================
-      # 06. 安装 Rust 工具链
-      # ==================================================
       - name: Install Rust toolchain
         run: |
           if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' \
-              --tlsv1.2 \
-              -sSf https://sh.rustup.rs \
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
               | sh -s -- -y --profile minimal
           fi
 
-          if [[ -f "$HOME/.cargo/env" ]]; then
-            source "$HOME/.cargo/env"
-          fi
-
+          source "$HOME/.cargo/env"
           rustup toolchain install stable --profile minimal
           rustup default stable
-
           rustup target add aarch64-unknown-linux-musl
-
           rustc --version
           cargo --version
-
-          rustup target list --installed
-
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      # ==================================================
-      # 07. 检查 Python 构建环境
-      # ==================================================
-      - name: Check Python build tools
-        run: |
-          python3 --version
-
-          if ! python3 -c 'import unidecode, setuptools' \
-            >/dev/null 2>&1; then
-
-            python3 -m venv \
-              --system-site-packages \
-              "$RUNNER_TEMP/openwrt-python"
-
-            source "$RUNNER_TEMP/openwrt-python/bin/activate"
-
-            python3 -m pip install \
-              setuptools wheel Unidecode
-
-            echo "$RUNNER_TEMP/openwrt-python/bin" \
-              >> "$GITHUB_PATH"
-          fi
-
-          python3 -c 'import unidecode, setuptools'
-
-      # ==================================================
-      # 08. 克隆 OpenWrt 源码
-      # ==================================================
+      # 整个源码及编译目录统一存放在 /mnt/openwrt
       - name: Clone OpenWrt source
-        id: source
         run: |
-          git clone \
-            --depth 1 \
-            --single-branch \
-            --branch "$REPO_BRANCH" \
-            "$REPO_URL" \
-            "$OPENWRT_DIR"
+          git clone --depth 1 --branch "$REPO_BRANCH" \
+            "$REPO_URL" "$OPENWRT_DIR"
 
           cd "$OPENWRT_DIR"
-
-          OPENWRT_SHA=$(git rev-parse HEAD)
-          OPENWRT_SHORT_SHA=$(git rev-parse --short=12 HEAD)
-
-          echo "OPENWRT_SHA=$OPENWRT_SHA" >> "$GITHUB_ENV"
-          echo "OPENWRT_SHORT_SHA=$OPENWRT_SHORT_SHA" >> "$GITHUB_ENV"
-
-          echo "sha=$OPENWRT_SHA" >> "$GITHUB_OUTPUT"
-
-          echo "========== OpenWrt source =========="
-
-          git log -1 --format='%h %ci %s'
-
-          mkdir -p dl
-          mkdir -p build_dir
-          mkdir -p staging_dir
-
-          echo "========== Source location =========="
-
-          pwd
-          df -h .
-          ls -ld dl build_dir staging_dir
-
-      # ==================================================
-      # 09. 处理 feeds 配置
-      # ==================================================
-      - name: Prepare feeds configuration
-        run: |
-          cd "$OPENWRT_DIR"
+          git log -1 --oneline
+          echo "OPENWRT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
           if [[ "$USE_CUSTOM_FEEDS" == "true" ]]; then
-
-            echo "Using custom feeds configuration"
-
-            test -f "$GITHUB_WORKSPACE/$FEEDS_CONF"
-
-            cp -fv \
-              "$GITHUB_WORKSPACE/$FEEDS_CONF" \
-              feeds.conf.default
-
+            cp "$GITHUB_WORKSPACE/$FEEDS_CONF" feeds.conf.default
             rm -f feeds.conf
-
-          else
-
-            echo "Using upstream feeds configuration"
-
           fi
 
-          echo "========== Active feeds =========="
-
-          if [[ -f feeds.conf ]]; then
-            cat feeds.conf
-          else
-            cat feeds.conf.default
-          fi
-
-      # ==================================================
-      # 10. 更新并安装 feeds
-      # ==================================================
       - name: Update and install feeds
         working-directory: /mnt/openwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a -f
 
-          echo "========== Feeds revisions =========="
-
-          REV_FILE="$GITHUB_WORKSPACE/build-config/feeds-revisions.txt"
-
-          : > "$REV_FILE"
-
-          for feed in feeds/*; do
-
-            if [[ -d "$feed/.git" || -f "$feed/.git" ]]; then
-
-              FEED_NAME=$(basename "$feed")
-              FEED_SHA=$(git -C "$feed" rev-parse HEAD)
-
-              echo "$FEED_NAME $FEED_SHA" \
-                | tee -a "$REV_FILE"
-
-            fi
-
-          done
-
-      # ==================================================
-      # 11. 修复 Rust ci-llvm
-      # ==================================================
-      - name: Fix Rust CI LLVM
-        working-directory: /mnt/openwrt
-        run: |
-          RUST_MAKEFILE="feeds/packages/lang/rust/Makefile"
-
-          if [[ -f "$RUST_MAKEFILE" ]]; then
-
-            echo "========== Before patch =========="
-
-            grep -n 'download-ci-llvm' \
-              "$RUST_MAKEFILE" || true
-
-            if grep -q 'llvm\.download-ci-llvm=true' \
-              "$RUST_MAKEFILE"; then
-
-              sed -i \
-                's/llvm\.download-ci-llvm=true/llvm.download-ci-llvm=false/g' \
-                "$RUST_MAKEFILE"
-
-            fi
-
-            echo "========== After patch =========="
-
-            grep -n 'download-ci-llvm' \
-              "$RUST_MAKEFILE" || true
-
-          else
-
-            echo "::warning::Rust Makefile not found"
-
+          # 保留原来的 Rust LLVM 修复
+          RUST_MK=feeds/packages/lang/rust/Makefile
+          if [[ -f "$RUST_MK" ]]; then
+            sed -i 's/llvm\.download-ci-llvm=true/llvm.download-ci-llvm=false/g' "$RUST_MK"
           fi
 
-      # ==================================================
-      # 12. 复制配置并生成最终配置
-      # ==================================================
-      - name: Generate OpenWrt configuration
+      # 原样复制配置，不修改任何配置项
+      - name: Copy configuration and defconfig
+        working-directory: /mnt/openwrt
         run: |
-          test -f "$GITHUB_WORKSPACE/$CONFIG_FILE"
-
-          cp -fv \
-            "$GITHUB_WORKSPACE/$CONFIG_FILE" \
-            "$OPENWRT_DIR/.config"
-
-          cd "$OPENWRT_DIR"
-
-          # 禁用 OpenWrt 编译缓存功能
-          sed -i \
-            -e '/^CONFIG_CCACHE/d' \
-            -e '/^# CONFIG_CCACHE/d' \
-            .config
-
-          echo '# CONFIG_CCACHE is not set' >> .config
-
-          # 使用源码目录中的标准下载及输出位置
-          sed -i \
-            -e '/^CONFIG_DOWNLOAD_FOLDER=/d' \
-            -e '/^CONFIG_BINARY_FOLDER=/d' \
-            .config
-
+          cp "$GITHUB_WORKSPACE/$CONFIG_FILE" .config
           make defconfig
 
-          test -s .config
+          mkdir -p "$GITHUB_WORKSPACE/build-config"
+          cp "$GITHUB_WORKSPACE/$CONFIG_FILE" "$GITHUB_WORKSPACE/build-config/"
+          cp .config "$GITHUB_WORKSPACE/build-config/defconfig-final.config"
+          cp feeds.conf.default "$GITHUB_WORKSPACE/build-config/"
+          ./scripts/diffconfig.sh > "$GITHUB_WORKSPACE/build-config/diffconfig.config"
+          ./scripts/feeds list -fs > "$GITHUB_WORKSPACE/build-config/feeds-revisions.txt"
 
-          if grep -q '^CONFIG_CCACHE=y' .config; then
-            echo "::error::Unexpected compiler cache configuration"
-            exit 1
-          fi
-
-          if ! grep -q '^CONFIG_TARGET_rtl9617c=y' .config; then
-            echo "::error::Invalid target configuration"
-            exit 1
-          fi
-
-          echo "========== Target configuration =========="
-
-          grep -E \
-            '^CONFIG_(TARGET_BOARD|TARGET_SUBTARGET|TARGET_ARCH_PACKAGES|TARGET_OPTIMIZATION|ARCH=|CPU_TYPE|GCC_VERSION|LIBC=|BINUTILS_VERSION|USE_LLVM|BPF_TOOLCHAIN)' \
-            .config || true
-
-          DEVICE_NAME=$(
-            sed -n \
-              's/^CONFIG_TARGET_.*_DEVICE_\(.*\)=y$/\1/p' \
-              .config | sed -n '1p'
-          )
-
-          if [[ -z "$DEVICE_NAME" ]]; then
-            DEVICE_NAME="$DEVICE"
-          fi
-
-          echo "DEVICE_NAME=$DEVICE_NAME" >> "$GITHUB_ENV"
-
-          echo "Device name: $DEVICE_NAME"
-
-          cp .config \
-            "$GITHUB_WORKSPACE/build-config/defconfig-final.config"
-
-          cp "$GITHUB_WORKSPACE/$CONFIG_FILE" \
-            "$GITHUB_WORKSPACE/build-config/TYFZA1.config"
-
-          ./scripts/diffconfig.sh \
-            > "$GITHUB_WORKSPACE/build-config/diffconfig.config"
-
-          if [[ -f feeds.conf ]]; then
-
-            cp feeds.conf \
-              "$GITHUB_WORKSPACE/build-config/feeds.conf"
-
-          else
-
-            cp feeds.conf.default \
-              "$GITHUB_WORKSPACE/build-config/feeds.conf.default"
-
-          fi
-
-          git rev-parse HEAD \
-            > "$GITHUB_WORKSPACE/build-config/openwrt-revision.txt"
-
-      # ==================================================
-      # 13. 生成独立缓存 Key
-      # ==================================================
+      # 根据实际工具链源码及相关配置生成缓存 Key
       - name: Generate cache keys
-        id: cache-keys
+        id: keys
         working-directory: /mnt/openwrt
         run: |
-          echo "========== Generate cache keys =========="
-
-          # 核心源码哈希
-          # 避免普通 package 更新导致整个工具链缓存失效
-          CORE_SOURCE_HASH=$(
-            git ls-tree HEAD -- \
-              Makefile \
-              Config.in \
-              rules.mk \
-              tools \
-              toolchain \
-              include \
-              config \
-              scripts \
-              target/linux/generic \
-              target/linux/rtl9617c \
-              | sha256sum | cut -c1-20
-          )
-
-          # 工具链相关配置
-          # 不将普通 LuCI 和软件包选择加入核心缓存 Key
-          grep -E \
-            '^CONFIG_(ARCH=|CPU_TYPE|CPU_SUBTYPE|TARGET_BOARD|TARGET_SUBTARGET|TARGET_ARCH_PACKAGES|TARGET_OPTIMIZATION|TARGET_SUFFIX|TARGET_OPTIONS|GCC_|BINUTILS_|LIBC=|USE_MUSL|USE_GLIBC|USE_UCLIBC|MUSL_|GLIBC_|TOOLCHAIN|EXTERNAL_TOOLCHAIN|NATIVE_TOOLCHAIN|BPF_TOOLCHAIN|USE_LLVM|LLVM_|KERNEL_VERSION|KERNEL_PATCHVER|BUILD_NLS|BUILD_PATENTED|BUILD_STATIC_TOOLS|USE_MOLD|GDB|SOFT_FLOAT|HAS_FPU|FORTIFY_SOURCE|PKG_ASLR|PKG_CC_STACKPROTECTOR)' \
-            .config \
-            | LC_ALL=C sort \
-            > "$GITHUB_WORKSPACE/build-config/toolchain.config"
-
-          CORE_CONFIG_HASH=$(
-            sha256sum \
-              "$GITHUB_WORKSPACE/build-config/toolchain.config" \
-              | cut -c1-20
-          )
-
-          # 宿主机编译器版本
-          HOST_HASH=$(
+          CORE_HASH=$(
             {
+              git ls-tree HEAD -- Makefile Config.in rules.mk \
+                tools toolchain include config scripts \
+                target/linux/generic target/linux/rtl9617c
+
+              grep -E '^CONFIG_(ARCH=|CPU_|TARGET_BOARD|TARGET_SUBTARGET|TARGET_ARCH_PACKAGES|TARGET_OPTIMIZATION|TARGET_SUFFIX|GCC_|BINUTILS_|LIBC=|USE_|MUSL_|GLIBC_|TOOLCHAIN|EXTERNAL_TOOLCHAIN|BPF_TOOLCHAIN|LLVM_|KERNEL_PATCHVER|BUILD_ALL_HOST_TOOLS|BUILD_BINDGEN|RUST_|GDB|SDK=|SOFT_FLOAT|HAS_FPU)' .config
+
               gcc -dumpfullversion
-              g++ -dumpfullversion
               clang-18 --version
-              ld.lld-18 --version
-              ldd --version
               rustc --version
-            } | sha256sum | cut -c1-12
+            } | sha256sum | cut -c1-24
           )
 
-          # Hostpkg 独立跟踪 package、feeds 和构建配置
           HOSTPKG_HASH=$(
             {
               git rev-parse HEAD:package
-
-              cat "$GITHUB_WORKSPACE/build-config/feeds-revisions.txt"
-
               sha256sum .config
-
-              if [[ -f feeds/packages/lang/rust/Makefile ]]; then
-                sha256sum feeds/packages/lang/rust/Makefile
-              fi
+              cat "$GITHUB_WORKSPACE/build-config/feeds-revisions.txt"
             } | sha256sum | cut -c1-20
           )
 
-          # 下载缓存按月更新
-          DL_PERIOD=$(date +%Y%m)
+          BASE="${CACHE_VERSION}-ubuntu2404-${RUNNER_ARCH}-${OWRT_TARGET}"
 
-          BASE_KEY="${CACHE_VERSION}-ubuntu2404-${RUNNER_ARCH}-${TARGET}"
+          echo "core=core-${BASE}-${CORE_HASH}" >> "$GITHUB_OUTPUT"
+          echo "hostpkg=hostpkg-${BASE}-${CORE_HASH}-${HOSTPKG_HASH}" >> "$GITHUB_OUTPUT"
 
-          CORE_KEY="core-${BASE_KEY}-${CORE_SOURCE_HASH}-${CORE_CONFIG_HASH}-${HOST_HASH}"
+          echo "Core hash: $CORE_HASH"
+          echo "Hostpkg hash: $HOSTPKG_HASH"
 
-          HOSTPKG_KEY="hostpkg-${BASE_KEY}-${CORE_SOURCE_HASH}-${CORE_CONFIG_HASH}-${HOST_HASH}-${HOSTPKG_HASH}"
-
-          DL_KEY="dl-${CACHE_VERSION}-${TARGET}-${DL_PERIOD}"
-
-          echo "core_key=$CORE_KEY" >> "$GITHUB_OUTPUT"
-          echo "hostpkg_key=$HOSTPKG_KEY" >> "$GITHUB_OUTPUT"
-          echo "dl_key=$DL_KEY" >> "$GITHUB_OUTPUT"
-
-          echo "========== Cache keys =========="
-
-          echo "Core source hash: $CORE_SOURCE_HASH"
-          echo "Core config hash: $CORE_CONFIG_HASH"
-          echo "Host hash:        $HOST_HASH"
-          echo "Hostpkg hash:     $HOSTPKG_HASH"
-
-          echo "Core key:         $CORE_KEY"
-          echo "Hostpkg key:      $HOSTPKG_KEY"
-          echo "Download key:     $DL_KEY"
-
-          {
-            echo "CORE_KEY=$CORE_KEY"
-            echo "HOSTPKG_KEY=$HOSTPKG_KEY"
-            echo "DL_KEY=$DL_KEY"
-          } > "$GITHUB_WORKSPACE/build-config/cache-keys.txt"
-
-      # ==================================================
-      # 14. 上传编译配置
-      # ==================================================
       - name: Upload build configuration
         uses: actions/upload-artifact@v6
         with:
           name: build-config
           path: build-config/
-          if-no-files-found: error
           retention-days: 14
 
-      # ==================================================
-      # 15. 恢复下载缓存
-      # ==================================================
+      # 恢复最近一次下载缓存，不使用月份或提交版本
       - name: Restore download cache
-        id: cache-dl
-        if: env.CACHE_DL == 'true'
+        id: dl
         uses: actions/cache/restore@v5
         with:
           path: /mnt/openwrt/dl
-          key: ${{ steps.cache-keys.outputs.dl_key }}
+          key: dl-${{ env.CACHE_VERSION }}-${{ env.OWRT_TARGET }}-latest
           restore-keys: |
-            dl-${{ env.CACHE_VERSION }}-${{ env.TARGET }}-
+            dl-${{ env.CACHE_VERSION }}-${{ env.OWRT_TARGET }}-
 
-      # ==================================================
-      # 16. 恢复 Tools 和 Toolchain
-      # ==================================================
+      # 恢复 Tools 和 Toolchain 合并缓存
       - name: Restore Tools and Toolchain cache
-        id: cache-core
-        if: env.CACHE_TOOLS == 'true' && inputs.clean_build != true
+        id: core
+        if: inputs.clean_build != true
         uses: actions/cache/restore@v5
         with:
-          path: ${{ env.CORE_CACHE_PATHS }}
-          key: ${{ steps.cache-keys.outputs.core_key }}
+          path: ${{ env.TOOLCHAIN_PATHS }}
+          key: ${{ steps.keys.outputs.core }}
 
-      # ==================================================
-      # 17. 恢复 Hostpkg
-      # ==================================================
-      - name: Restore Hostpkg cache
-        id: cache-hostpkg
-        if: env.CACHE_HOSTPKG == 'true' && inputs.clean_build != true
-        uses: actions/cache/restore@v5
+      # Hostpkg 独立缓存
+      - name: Cache Hostpkg
+        if: inputs.clean_build != true
+        uses: actions/cache@v5
         with:
-          path: ${{ env.HOSTPKG_CACHE_PATHS }}
-          key: ${{ steps.cache-keys.outputs.hostpkg_key }}
+          path: |
+            /mnt/openwrt/build_dir/hostpkg
+            /mnt/openwrt/staging_dir/hostpkg
+          key: ${{ steps.keys.outputs.hostpkg }}
 
-      # ==================================================
-      # 18. 检查实际缓存恢复状态
-      # ==================================================
-      - name: Check restored caches
-        working-directory: /mnt/openwrt
-        env:
-          DL_MATCHED: ${{ steps.cache-dl.outputs.cache-matched-key }}
-          CORE_MATCHED: ${{ steps.cache-core.outputs.cache-matched-key }}
-          HOSTPKG_MATCHED: ${{ steps.cache-hostpkg.outputs.cache-matched-key }}
-        run: |
-          echo "========== Cache restore status =========="
-
-          echo "Download  : ${DL_MATCHED:-MISS}"
-          echo "Core      : ${CORE_MATCHED:-MISS}"
-          echo "Hostpkg   : ${HOSTPKG_MATCHED:-MISS}"
-
-          echo "========== Download directory =========="
-
-          du -sh dl || true
-
-          echo "========== Build directories =========="
-
-          du -sh build_dir/host* 2>/dev/null || true
-          du -sh build_dir/toolchain-* 2>/dev/null || true
-
-          echo "========== Staging directories =========="
-
-          du -sh staging_dir/host* 2>/dev/null || true
-          du -sh staging_dir/toolchain-* 2>/dev/null || true
-
-          echo "========== Cross compiler =========="
-
-          find staging_dir \
-            -name '*-gcc' \
-            -print
-
-          echo "========== Tools and toolchain stamps =========="
-
-          find build_dir staging_dir \
-            -type f \
-            \( -name '.tools_*' \
-            -o -name '.toolchain_*' \) \
-            -print
-
-          echo "========== Disk space =========="
-
-          df -h .
-
-          {
-            echo "## TYFZA1 Build Information"
-            echo ""
-            echo "- Source: \`$OPENWRT_SHORT_SHA\`"
-            echo "- Device: \`$DEVICE_NAME\`"
-            echo "- CPU cores: $(nproc)"
-            echo ""
-            echo "### Cache restoration"
-            echo ""
-            echo "| Cache | Matched key |"
-            echo "| --- | --- |"
-            echo "| Download | ${DL_MATCHED:-MISS} |"
-            echo "| Tools + Toolchain | ${CORE_MATCHED:-MISS} |"
-            echo "| Hostpkg | ${HOSTPKG_MATCHED:-MISS} |"
-            echo ""
-            echo "### Compilation time"
-            echo ""
-            echo "| Stage | Duration |"
-            echo "| --- | --- |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      # ==================================================
-      # 19. 下载源码及依赖
-      # ==================================================
       - name: Download packages
+        id: download
         working-directory: /mnt/openwrt
         run: |
-          START=$(date +%s)
-
           mkdir -p dl
-
           make download -j8 || make download -j1 V=s
 
-          # 只删除空文件，保留合法的小型源码文件
-          find dl -type f -empty -delete
+          # 根据下载文件实际内容生成缓存 Key
+          DL_HASH=$(
+            find dl -type f ! -name '*.lock' -print0 \
+              | LC_ALL=C sort -z \
+              | xargs -0 -r sha256sum \
+              | sha256sum | cut -c1-24
+          )
 
-          END=$(date +%s)
-          COST=$((END - START))
-
-          echo "Download time: ${COST}s"
-
-          echo "| Download | $((COST / 60))m $((COST % 60))s |" \
-            >> "$GITHUB_STEP_SUMMARY"
-
+          echo "key=dl-${CACHE_VERSION}-${OWRT_TARGET}-${DL_HASH}" >> "$GITHUB_OUTPUT"
           du -sh dl
 
-          df -h .
-
-      # ==================================================
-      # 20. 立即保存下载缓存
-      # ==================================================
+      # 下载文件发生变化才保存新缓存
       - name: Save download cache
-        if: >
-          env.CACHE_DL == 'true' &&
-          steps.cache-dl.outputs.cache-hit != 'true'
+        if: steps.dl.outputs.cache-matched-key != steps.download.outputs.key
         uses: actions/cache/save@v5
         with:
           path: /mnt/openwrt/dl
-          key: ${{ steps.cache-keys.outputs.dl_key }}
+          key: ${{ steps.download.outputs.key }}
 
-      # ==================================================
-      # 21. 初始化编译参数
-      # ==================================================
-      - name: Prepare build arguments
+      # Toolchain 自动依赖 Tools，统一编译
+      - name: Compile Tools and Toolchain
+        working-directory: /mnt/openwrt
         env:
           LOG_SWITCH: ${{ inputs.log_switch }}
         run: |
+          unset TARGET SUBTARGET
+
           if [[ "$LOG_SWITCH" == "true" ]]; then
-
-            echo "Single-thread verbose build"
-
-            echo "BUILD_JOBS=1" >> "$GITHUB_ENV"
-            echo "BUILD_VERBOSE=s" >> "$GITHUB_ENV"
-
+            make toolchain/compile -j1 V=s
           else
-
-            echo "Parallel build with $(nproc) cores"
-
-            echo "BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
-            echo "BUILD_VERBOSE=" >> "$GITHUB_ENV"
-
+            make toolchain/compile -j"$(nproc)" || make toolchain/compile -j1 V=s
           fi
 
-          cat > "$RUNNER_TEMP/openwrt-build.sh" <<'EOF'
-          #!/usr/bin/env bash
+          du -sh build_dir/host build_dir/toolchain-* \
+            staging_dir/host staging_dir/toolchain-*
 
-          set -euo pipefail
-
-          STAGE="$1"
-          shift
-
-          START=$(date +%s)
-
-          echo "========== Building $STAGE =========="
-
-          if [[ "$BUILD_VERBOSE" == "s" ]]; then
-
-            make -j1 V=s "$@"
-
-          else
-
-            make -j"$BUILD_JOBS" "$@" || {
-              echo "::warning::Parallel compilation failed. Retrying with -j1 V=s"
-              make -j1 V=s "$@"
-            }
-
-          fi
-
-          END=$(date +%s)
-          COST=$((END - START))
-
-          MINUTES=$((COST / 60))
-          SECONDS_LEFT=$((COST % 60))
-
-          echo "========== $STAGE completed =========="
-          echo "Duration: ${MINUTES}m ${SECONDS_LEFT}s"
-
-          echo "| $STAGE | ${MINUTES}m ${SECONDS_LEFT}s |" \
-            >> "$GITHUB_STEP_SUMMARY"
-
-          df -h .
-          EOF
-
-          chmod +x "$RUNNER_TEMP/openwrt-build.sh"
-
-      # ==================================================
-      # 22. 独立编译 Tools
-      # ==================================================
-      - name: Compile Tools
-        working-directory: /mnt/openwrt
-        run: |
-          "$RUNNER_TEMP/openwrt-build.sh" \
-            "Tools" \
-            tools/compile
-
-          echo "========== Tools size =========="
-
-          du -sh \
-            build_dir/host \
-            staging_dir/host || true
-
-      # ==================================================
-      # 23. 独立编译 Toolchain
-      # ==================================================
-      - name: Compile Toolchain
-        working-directory: /mnt/openwrt
-        run: |
-          "$RUNNER_TEMP/openwrt-build.sh" \
-            "Toolchain" \
-            toolchain/compile
-
-          echo "========== Toolchain size =========="
-
-          du -sh build_dir/toolchain-* || true
-          du -sh staging_dir/toolchain-* || true
-
-          echo "========== Cross compiler =========="
-
-          CROSS_GCC=$(
-            find staging_dir/toolchain-* \
-              -path '*/bin/*-gcc' \
-              -print -quit
-          )
-
-          if [[ -z "$CROSS_GCC" || ! -x "$CROSS_GCC" ]]; then
-
-            echo "::error::Cross compiler was not generated"
-            exit 1
-
-          fi
-
-          "$CROSS_GCC" --version
-          "$CROSS_GCC" -dumpmachine
-
-          echo "========== Build stamps =========="
-
-          find build_dir staging_dir \
-            -type f \
-            \( -name '.tools_*' \
-            -o -name '.toolchain_*' \) \
-            -print
-
-      # ==================================================
-      # 24. 工具链成功后立即保存缓存
-      # ==================================================
+      # 工具链编译完成后立即保存，不等待固件编译结束
       - name: Save Tools and Toolchain cache
-        if: >
-          env.CACHE_TOOLS == 'true' &&
-          inputs.clean_build != true &&
-          steps.cache-core.outputs.cache-hit != 'true'
+        if: inputs.clean_build != true && steps.core.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: ${{ env.CORE_CACHE_PATHS }}
-          key: ${{ steps.cache-keys.outputs.core_key }}
+          path: ${{ env.TOOLCHAIN_PATHS }}
+          key: ${{ steps.keys.outputs.core }}
 
-      # ==================================================
-      # 25. 正式编译 OpenWrt 固件
-      # ==================================================
+      # 编译固件
       - name: Compile OpenWrt firmware
-        id: compile
         working-directory: /mnt/openwrt
+        env:
+          LOG_SWITCH: ${{ inputs.log_switch }}
         run: |
-          echo "========== Disk before compilation =========="
-
+          unset TARGET SUBTARGET
           df -h .
 
-          echo "========== Memory =========="
-
-          free -h
-
-          "$RUNNER_TEMP/openwrt-build.sh" \
-            "Firmware"
-
-          echo "FILE_DATE=$(date +%Y%m%d%H%M)" \
-            >> "$GITHUB_ENV"
-
-          echo "status=success" >> "$GITHUB_OUTPUT"
-
-          echo "========== Firmware compilation completed =========="
-
-          df -h .
-
-      # ==================================================
-      # 26. 检查 Hostpkg 缓存内容
-      # ==================================================
-      - name: Check Hostpkg cache
-        id: hostpkg-check
-        working-directory: /mnt/openwrt
-        run: |
-          echo "========== Hostpkg size =========="
-
-          du -sh build_dir/hostpkg 2>/dev/null || true
-          du -sh staging_dir/hostpkg 2>/dev/null || true
-
-          echo "========== Largest host packages =========="
-
-          du -sh build_dir/hostpkg/* \
-            2>/dev/null \
-            | sort -hr \
-            | head -30 || true
-
-          if [[ -d build_dir/hostpkg || -d staging_dir/hostpkg ]]; then
-
-            echo "available=true" >> "$GITHUB_OUTPUT"
-
+          if [[ "$LOG_SWITCH" == "true" ]]; then
+            make -j1 V=s
           else
-
-            echo "available=false" >> "$GITHUB_OUTPUT"
-
+            make -j"$(nproc)" || make -j1 V=s
           fi
 
-      # ==================================================
-      # 27. 保存 Hostpkg 缓存
-      # ==================================================
-      - name: Save Hostpkg cache
-        if: >
-          env.CACHE_HOSTPKG == 'true' &&
-          inputs.clean_build != true &&
-          steps.cache-hostpkg.outputs.cache-hit != 'true' &&
-          steps.hostpkg-check.outputs.available == 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: ${{ env.HOSTPKG_CACHE_PATHS }}
-          key: ${{ steps.cache-keys.outputs.hostpkg_key }}
+          echo "FILE_DATE=$(date +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$(date +%Y.%m.%d-%H%M)" >> "$GITHUB_ENV"
 
-      # ==================================================
-      # 28. 整理固件
-      # ==================================================
+      # 整理固件，只复制输出目录中的普通文件
       - name: Prepare firmware artifacts
-        id: organize
-        if: >
-          env.UPLOAD_FIRMWARE == 'true' ||
-          env.UPLOAD_RELEASE == 'true'
+        if: env.UPLOAD_FIRMWARE == 'true' || env.UPLOAD_RELEASE == 'true'
         run: |
-          TARGET_DIR="$OPENWRT_DIR/bin/targets/$TARGET/$SUBTARGET"
+          SRC="$OPENWRT_DIR/bin/targets/$OWRT_TARGET/$OWRT_SUBTARGET"
+          mkdir -p firmware
+          find "$SRC" -maxdepth 1 -type f -exec cp -t firmware {} +
+          test -n "$(find firmware -type f -print -quit)"
+          ls -lh firmware
 
-          FIRMWARE_DIR="$GITHUB_WORKSPACE/firmware"
-
-          if [[ ! -d "$TARGET_DIR" ]]; then
-
-            echo "::error::Firmware directory not found"
-
-            find "$OPENWRT_DIR/bin/targets" \
-              -maxdepth 3 \
-              -type d || true
-
-            exit 1
-
-          fi
-
-          mkdir -p "$FIRMWARE_DIR"
-
-          # 只复制目标输出目录中的文件
-          # 不复制 packages 等子目录
-          find "$TARGET_DIR" \
-            -maxdepth 1 \
-            -type f \
-            -exec cp -f -t "$FIRMWARE_DIR" {} +
-
-          if [[ -z "$(find "$FIRMWARE_DIR" \
-            -maxdepth 1 -type f -print -quit)" ]]; then
-
-            echo "::error::No firmware artifacts found"
-            exit 1
-
-          fi
-
-          echo "FIRMWARE=$FIRMWARE_DIR" >> "$GITHUB_ENV"
-
-          echo "========== Firmware files =========="
-
-          ls -lh "$FIRMWARE_DIR"
-
-          du -sh "$FIRMWARE_DIR"
-
-          {
-            echo ""
-            echo "### Firmware files"
-            echo ""
-            echo '```text'
-            ls -lh "$FIRMWARE_DIR"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      # ==================================================
-      # 29. 上传固件 Artifact
-      # ==================================================
       - name: Upload firmware artifacts
         if: env.UPLOAD_FIRMWARE == 'true'
         uses: actions/upload-artifact@v6
         with:
-          name: OpenWrt_firmware_${{ env.DEVICE_NAME }}_${{ env.FILE_DATE }}
+          name: OpenWrt_TYFZA1_${{ env.FILE_DATE }}
           path: firmware/*
           if-no-files-found: error
-          retention-days: 14
           compression-level: 0
+          retention-days: 14
 
-      # ==================================================
-      # 30. 生成 Release 信息
-      # ==================================================
-      - name: Generate release tag and notes
-        id: tag
+      - name: Generate release notes
         if: env.UPLOAD_RELEASE == 'true'
         run: |
-          RELEASE_TAG=$(date +"%Y.%m.%d-%H%M")
-
-          echo "release_tag=$RELEASE_TAG" \
-            >> "$GITHUB_OUTPUT"
-
           cat > release.txt <<EOF
           ## 🚀 ImmortalWrt Firmware for TYFZA1
 
           | 项目 | 信息 |
           | --- | --- |
           | 设备型号 | TYFZA1 |
-          | 设备配置 | $DEVICE_NAME |
           | 目标平台 | RTL9617C |
-          | 编译时间 | $(date +"%Y-%m-%d %H:%M:%S") |
+          | 编译时间 | $(date '+%Y-%m-%d %H:%M:%S') |
           | 源码分支 | $REPO_BRANCH |
-          | 源码版本 | $OPENWRT_SHORT_SHA |
+          | 源码版本 | ${OPENWRT_SHA:0:12} |
           | 构建环境 | Ubuntu 24.04 |
           | 构建编号 | $GITHUB_RUN_NUMBER |
 
-          ### Source
-
           - 源码仓库：$REPO_URL
           - 源码提交：${REPO_URL%.git}/commit/$OPENWRT_SHA
-          - Actions：https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-
+          - 构建记录：$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
           EOF
 
-          cat release.txt
-
-      # ==================================================
-      # 31. 发布 GitHub Release
-      # ==================================================
       - name: Publish GitHub Release
         if: env.UPLOAD_RELEASE == 'true'
         uses: ncipollo/release-action@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ steps.tag.outputs.release_tag }}
-          name: TYFZA1 ${{ steps.tag.outputs.release_tag }}
+          tag: ${{ env.RELEASE_TAG }}
+          name: TYFZA1 ${{ env.RELEASE_TAG }}
           commit: ${{ github.sha }}
           bodyFile: release.txt
           artifacts: firmware/*
@@ -1105,9 +384,6 @@ jobs:
           allowUpdates: true
           replacesArtifacts: true
 
-      # ==================================================
-      # 32. 清理历史工作流
-      # ==================================================
       - name: Cleanup workflow runs
         uses: Mattraks/delete-workflow-runs@v2
         continue-on-error: true
@@ -1117,93 +393,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # ==================================================
-      # 33. 清理旧 Releases
-      # ==================================================
       - name: Cleanup old GitHub Releases
         if: env.UPLOAD_RELEASE == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [[ -f scripts/cleanup-old-releases.sh ]]; then
+        run: bash scripts/cleanup-old-releases.sh
 
-            bash scripts/cleanup-old-releases.sh
-
-          else
-
-            echo "::warning::Release cleanup script not found"
-
-          fi
-
-      # ==================================================
-      # 34. 最终磁盘与缓存统计
-      # ==================================================
-      - name: Build statistics
+      - name: Disk usage
         if: always()
         run: |
-          echo "========== Final disk usage =========="
-
-          df -h
-
-          echo "========== Final memory usage =========="
-
-          free -h
-
-          if [[ ! -d "$OPENWRT_DIR" ]]; then
-            exit 0
-          fi
-
-          cd "$OPENWRT_DIR"
-
-          echo "========== Build directory sizes =========="
-
-          du -sh \
-            dl \
-            build_dir/host \
-            build_dir/hostpkg \
-            build_dir/toolchain-* \
-            build_dir/target-* \
-            staging_dir/host \
-            staging_dir/hostpkg \
-            staging_dir/toolchain-* \
-            staging_dir/target-* \
-            bin \
-            2>/dev/null || true
-
-          echo "========== Largest build directories =========="
-
-          du -h -d2 build_dir \
-            2>/dev/null \
-            | sort -hr \
-            | head -30 || true
-
-          {
-            echo ""
-            echo "### Build directory sizes"
-            echo ""
-            echo '```text'
-
-            du -sh \
-              dl \
-              build_dir/host \
-              build_dir/hostpkg \
-              build_dir/toolchain-* \
-              build_dir/target-* \
-              staging_dir/host \
-              staging_dir/hostpkg \
-              staging_dir/toolchain-* \
-              staging_dir/target-* \
-              bin \
-              2>/dev/null || true
-
-            echo '```'
-            echo ""
-            echo "### Disk usage"
-            echo ""
-            echo '```text'
-
-            df -h .
-
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          df -h / /mnt
+          du -sh /mnt/openwrt/{dl,build_dir,staging_dir,bin} 2>/dev/null || true
