@@ -44,7 +44,7 @@ env:
   SUBTARGET: generic
 
   # 默认使用源码仓库自带 feeds
-  USE_CUSTOM_FEEDS: "false"
+  USE_CUSTOM_FEEDS: "true"
   FEEDS_CONF: feeds.conf.default
 
   # ==================== 编译目录 ====================
